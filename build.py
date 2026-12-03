@@ -22,8 +22,10 @@ left as it was.
 import hashlib
 import html
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import genanki
@@ -163,6 +165,10 @@ def deck_problems(cfg):
         v = cfg.get(key)
         if v is not None and not isinstance(v, str):
             out.append(f"{key} must be text")
+    for key in ("section_tag", "source_tag"):
+        v = cfg.get(key)
+        if isinstance(v, str) and any(ch.isspace() for ch in v.strip()):
+            out.append(f"{key} is {v!r}; Anki tags cannot contain spaces")
     output = cfg.get("output")
     if isinstance(output, str) and output.strip() and (
             "/" in output or "\\" in output or not output.endswith(".apkg")):
@@ -175,6 +181,9 @@ def deck_problems(cfg):
     if not isinstance(labels, dict) or not all(
             isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in labels.items()):
         out.append("kind_labels must map non-empty kind names to label text")
+    elif any(any(ch.isspace() for ch in k) for k in labels):
+        spaced = sorted(k for k in labels if any(ch.isspace() for ch in k))
+        out.append(f"kind_labels key(s) {spaced} contain spaces; Anki tags cannot contain spaces")
     return out
 
 
@@ -249,6 +258,9 @@ def main(folder, check_only=False):
     if not card_files:
         sys.exit(f"{folder / 'cards'}: no card files (*.json) found. No deck was written.")
     cards, errors, first = [], [], {}
+    stems = {p.stem for p in card_files}
+    for k in sorted(set(cfg.get("subdecks", {})) - stems):
+        errors.append(f"{deck_file}: subdecks key {k!r} does not match any file in cards/")
     for path in card_files:
         sub = cfg.get("subdecks", {}).get(path.stem, cfg.get("default_subdeck") or "")
         deck = f"{root}::{sub}" if sub else root
@@ -303,7 +315,15 @@ def main(folder, check_only=False):
         decks.setdefault(deck, genanki.Deck(deck_id(deck), deck)).add_note(note)
 
     out = folder / ((cfg.get("output") or "").strip() or "deck.apkg")
-    genanki.Package(list(decks.values())).write_to_file(out)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        genanki.Package(list(decks.values())).write_to_file(tmp)
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     for name, d in sorted(decks.items()):
         print(f"{len(d.notes):5d}  {name}")
     print(f"{sum(len(d.notes) for d in decks.values()):5d}  notes in {out}")
