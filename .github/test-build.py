@@ -183,6 +183,39 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("b.json[0]: same question", result.stderr)
 
+    def test_whitespace_in_tags_fails_check_and_build(self):
+        for bad_deck, needle in [
+            ({**DECK, "section_tag": "from essay"}, "section_tag"),
+            ({**DECK, "source_tag": "from source"}, "source_tag"),
+            ({**DECK, "kind_labels": {"key idea": "Key idea"}}, "kind_labels"),
+        ]:
+            work = tempfile.TemporaryDirectory()
+            self.addCleanup(work.cleanup)
+            folder = Path(work.name)
+            (folder / "deck.json").write_text(json.dumps(bad_deck))
+            (folder / "cards").mkdir()
+            (folder / "cards" / "a.json").write_text(json.dumps([BASIC]))
+            result = subprocess.run(
+                [sys.executable, str(BUILD), "--check", str(folder)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1, f"expected --check failure for {needle}")
+            self.assertIn(needle, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_unmatched_subdecks_key_is_reported(self):
+        deck = {**DECK, "subdecks": {"typo-file": "Sub 1"}}
+        result, out = self.build({"a": [BASIC]}, deck=deck)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(out.exists())
+        self.assertIn("subdecks key 'typo-file' does not match any file in cards/", result.stderr)
+
+    def test_atomic_write_leaves_no_temp_files(self):
+        result, out = self.build({"a": [BASIC]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(out.exists())
+        self.assertEqual(list(out.parent.glob(".*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

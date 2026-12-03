@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Install the RWKV build of Anki (JSchoreels/anki) on macOS.
 #
-#   ./install-macos.sh                  # the tested release
-#   ./install-macos.sh latest           # the newest release
-#   ./install-macos.sh '<release tag>'  # a release you choose
+#   ./install-macos.sh                     # the tested release (pinned SHA-256)
+#   ./install-macos.sh latest              # the newest release
+#   ./install-macos.sh '<release tag>'     # a release you choose
+#   ./install-macos.sh --allow-unverified  # allow a release with no GitHub digest
 #
 # What it does:
 #   1. Downloads the .dmg for your Mac (Apple Silicon or Intel) from
 #      github.com/JSchoreels/anki/releases.
-#   2. Checks the file's SHA-256 against the hash GitHub reports.
-#   3. Moves an existing /Applications/Anki.app to the Trash (not deleted).
-#   4. Copies the RWKV build to /Applications/Anki.app.
+#   2. Checks the file's SHA-256 against the pinned hash (for the tested
+#      release) or the hash GitHub reports, refusing unverified downloads
+#      unless --allow-unverified is passed.
+#   3. Stages the new Anki.app from the mounted image, verifies it exists,
+#      moves any existing /Applications/Anki.app to the Trash, and swaps in
+#      the staged copy.
 #
 # Your Anki data in ~/Library/Application Support/Anki2 is not touched.
 # Needs: curl, python3, shasum, hdiutil (all on macOS by default).
@@ -18,13 +22,40 @@ set -euo pipefail
 
 REPO="JSchoreels/anki"
 TESTED_TAG="26.09.4+fsrs7.build.115"
-TAG="${1:-$TESTED_TAG}"
+PINNED_MAC_APPLE="e971fa163508cea0166e37b2f60fb01b52a40f1d1d321c84e48c37592254ff5d"
+PINNED_MAC_INTEL="a65575db87e4999256c5bca4af2d1d8e22612ae6875df51624f863d9509134ae"
+APP_DIR="${ANKI_APP_DIR:-/Applications}"
+
+ALLOW_UNVERIFIED=0
+TAG=""
+for arg in "$@"; do
+  case "$arg" in
+    --allow-unverified) ALLOW_UNVERIFIED=1 ;;
+    -*) echo "Unknown option: $arg" >&2; exit 2 ;;
+    *)
+      if [ -n "$TAG" ]; then
+        echo "Unexpected extra argument: $arg" >&2
+        exit 2
+      fi
+      TAG="$arg"
+      ;;
+  esac
+done
+TAG="${TAG:-$TESTED_TAG}"
 
 case "$(uname -m)" in
   arm64) ARCH="mac-apple" ;;
   x86_64) ARCH="mac-intel" ;;
   *) echo "Unsupported CPU: $(uname -m)" >&2; exit 1 ;;
 esac
+
+PINNED=""
+if [ "$TAG" = "$TESTED_TAG" ]; then
+  case "$ARCH" in
+    mac-apple) PINNED="$PINNED_MAC_APPLE" ;;
+    mac-intel) PINNED="$PINNED_MAC_INTEL" ;;
+  esac
+fi
 
 if [ "$TAG" = "latest" ]; then
   API="https://api.github.com/repos/$REPO/releases/latest"
@@ -44,7 +75,8 @@ stop_if_anki_running() {
 stop_if_anki_running
 
 WORK="$(mktemp -d)"
-trap 'hdiutil detach "$WORK/mnt" -quiet 2>/dev/null || true; rm -rf "$WORK"' EXIT
+STAGE=""
+trap 'hdiutil detach "$WORK/mnt" -quiet 2>/dev/null || true; rm -rf "$WORK" ${STAGE:+"$STAGE"}' EXIT
 
 echo "Reading release information..."
 curl -fsSL "$API" -o "$WORK/release.json"
@@ -65,10 +97,24 @@ echo "Downloading $NAME..."
 curl -fL --progress-bar "$URL" -o "$WORK/anki.dmg"
 
 ACTUAL="$(shasum -a 256 "$WORK/anki.dmg" | cut -d' ' -f1)"
-if [ "$DIGEST" = "none" ]; then
-  echo "Warning: GitHub reports no hash for this file (SHA-256: $ACTUAL)." >&2
-elif [ "$ACTUAL" != "$DIGEST" ]; then
-  echo "Hash mismatch: expected $DIGEST, got $ACTUAL. Stopping." >&2
+EXPECTED="$DIGEST"
+if [ -n "$PINNED" ]; then
+  if [ "$DIGEST" != "none" ] && [ "$DIGEST" != "$PINNED" ]; then
+    echo "Release hash ($DIGEST) does not match pinned hash ($PINNED). Stopping." >&2
+    exit 1
+  fi
+  EXPECTED="$PINNED"
+fi
+
+if [ "$EXPECTED" = "none" ]; then
+  if [ "$ALLOW_UNVERIFIED" -eq 1 ]; then
+    echo "Warning: installing unverified file (--allow-unverified; SHA-256: $ACTUAL)." >&2
+  else
+    echo "Refusing to install: GitHub reports no SHA-256 digest for $NAME (got $ACTUAL). Pass --allow-unverified to override." >&2
+    exit 1
+  fi
+elif [ "$ACTUAL" != "$EXPECTED" ]; then
+  echo "Hash mismatch: expected $EXPECTED, got $ACTUAL. Stopping." >&2
   exit 1
 else
   echo "Hash OK: $ACTUAL"
@@ -79,17 +125,26 @@ stop_if_anki_running
 mkdir "$WORK/mnt"
 hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mnt" "$WORK/anki.dmg" -quiet
 
-if [ -d /Applications/Anki.app ]; then
+if [ ! -d "$WORK/mnt/Anki.app" ]; then
+  echo "Mounted image does not contain Anki.app. Leaving existing install untouched." >&2
+  exit 1
+fi
+
+STAGE="$APP_DIR/.Anki.app.new.$$"
+ditto "$WORK/mnt/Anki.app" "$STAGE"
+
+if [ -d "$APP_DIR/Anki.app" ]; then
   echo "Moving the current Anki to the Trash..."
   if command -v trash >/dev/null 2>&1; then
-    trash /Applications/Anki.app
+    trash "$APP_DIR/Anki.app"
   else
-    mv /Applications/Anki.app "$HOME/.Trash/Anki-$(date +%s).app"
+    mv "$APP_DIR/Anki.app" "$HOME/.Trash/Anki-$(date +%s).app"
   fi
 fi
 
-ditto "$WORK/mnt/Anki.app" /Applications/Anki.app
-echo "Installed: $(defaults read /Applications/Anki.app/Contents/Info CFBundleShortVersionString)"
+mv "$STAGE" "$APP_DIR/Anki.app"
+STAGE=""
+echo "Installed: $(defaults read "$APP_DIR/Anki.app/Contents/Info" CFBundleShortVersionString)"
 echo
 echo "Note: this build is not notarized by Apple. A file downloaded with curl"
 echo "is not quarantined, so it opens normally. If you downloaded the .dmg in a"
