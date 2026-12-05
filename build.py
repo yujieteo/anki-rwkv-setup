@@ -26,7 +26,9 @@ import os
 import re
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import genanki
 
@@ -321,31 +323,46 @@ def _load_deck_config(deck_file):
     return cfg
 
 
-def _validate_card_file(path, deck, cfg, kind_label, first, cards, errors):
+@dataclass(frozen=True)
+class _ValidationSpec:
+    cfg: dict[str, Any]
+    kind_label: dict[str, str]
+    first: dict[str, str] = field(default_factory=dict)
+    cards: list[tuple[int, str, int, str, dict[str, Any]]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _validate_card_file(path: Path, deck: str, spec: _ValidationSpec) -> None:
     try:
         content = json.loads(path.read_text())
     except json.JSONDecodeError as e:
-        errors.append(f"{path}: not valid JSON: {e}")
+        spec.errors.append(f"{path}: not valid JSON: {e}")
         return
     if not isinstance(content, list):
-        errors.append(f"{path}: the file must hold a JSON array of cards")
+        spec.errors.append(f"{path}: the file must hold a JSON array of cards")
         return
     for i, raw in enumerate(content):
         where = f"{path}[{i}]"
-        card = {"kind": "idea", "priority": 2, **raw} if isinstance(raw, dict) else raw
-        bad = problems(card, cfg, kind_label)
+        if not isinstance(raw, dict):
+            spec.errors.extend(
+                f"{where}: {reason}"
+                for reason in problems(raw, spec.cfg, spec.kind_label)
+            )
+            continue
+        card: dict[str, Any] = {"kind": "idea", "priority": 2, **raw}
+        bad = problems(card, spec.cfg, spec.kind_label)
         if bad:
-            errors.extend(f"{where}: {reason}" for reason in bad)
+            spec.errors.extend(f"{where}: {reason}" for reason in bad)
             continue
         key = identity(card)
-        if key in first:
-            errors.append(
-                f"{where}: same question (or key) as {first[key]}; "
+        if key in spec.first:
+            spec.errors.append(
+                f"{where}: same question (or key) as {spec.first[key]}; "
                 "reword one of them or delete one"
             )
             continue
-        first[key] = where
-        cards.append((card["priority"], path.stem, i, deck, card))
+        spec.first[key] = where
+        spec.cards.append((card["priority"], path.stem, i, deck, card))
 
 
 def _collect_cards(folder, deck_file, cfg, kind_label):
@@ -362,15 +379,17 @@ def _collect_cards(folder, deck_file, cfg, kind_label):
         f"{deck_file}: subdecks key {k!r} does not match any file in cards/"
         for k in sorted(set(subdecks) - stems)
     ]
-    cards, first = [], {}
+    spec = _ValidationSpec(cfg=cfg, kind_label=kind_label, errors=errors)
     for path in card_files:
         sub = subdecks.get(path.stem, default_subdeck)
         deck = f"{root}::{sub}" if sub else root
-        _validate_card_file(path, deck, cfg, kind_label, first, cards, errors)
-    if errors:
-        print("\n".join(errors), file=sys.stderr)
-        sys.exit(f"{len(errors)} problem(s) in the card files. No deck was written.")
-    return cards
+        _validate_card_file(path, deck, spec)
+    if spec.errors:
+        print("\n".join(spec.errors), file=sys.stderr)
+        sys.exit(
+            f"{len(spec.errors)} problem(s) in the card files. No deck was written."
+        )
+    return spec.cards
 
 
 def _build_decks(cards, cfg, kind_label):
