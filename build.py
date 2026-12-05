@@ -307,9 +307,7 @@ def identity(c):
     return (c.get("key") or c[TYPES[c["type"]][0]]).strip().lower()
 
 
-def main(folder, check_only=False):
-    folder = Path(folder)
-    deck_file = folder / "deck.json"
+def _load_deck_config(deck_file):
     try:
         cfg = json.loads(deck_file.read_text())
     except FileNotFoundError:
@@ -320,91 +318,99 @@ def main(folder, check_only=False):
     if bad:
         print("\n".join(f"{deck_file}: {reason}" for reason in bad), file=sys.stderr)
         sys.exit(f"{len(bad)} problem(s) in deck.json. No deck was written.")
-    basic, cloze = models(cfg)
-    root = cfg["name"]
-    kind_label = {**KIND_LABEL, **cfg.get("kind_labels", {})}
+    return cfg
 
-    # Read and check every card. Nothing is written if any card fails.
+
+def _validate_card_file(path, deck, cfg, kind_label, first, cards, errors):
+    try:
+        content = json.loads(path.read_text())
+    except json.JSONDecodeError as e:
+        errors.append(f"{path}: not valid JSON: {e}")
+        return
+    if not isinstance(content, list):
+        errors.append(f"{path}: the file must hold a JSON array of cards")
+        return
+    for i, raw in enumerate(content):
+        where = f"{path}[{i}]"
+        card = {"kind": "idea", "priority": 2, **raw} if isinstance(raw, dict) else raw
+        bad = problems(card, cfg, kind_label)
+        if bad:
+            errors.extend(f"{where}: {reason}" for reason in bad)
+            continue
+        key = identity(card)
+        if key in first:
+            errors.append(
+                f"{where}: same question (or key) as {first[key]}; "
+                "reword one of them or delete one"
+            )
+            continue
+        first[key] = where
+        cards.append((card["priority"], path.stem, i, deck, card))
+
+
+def _collect_cards(folder, deck_file, cfg, kind_label):
     card_files = sorted((folder / "cards").glob("*.json"))
     if not card_files:
         sys.exit(
             f"{folder / 'cards'}: no card files (*.json) found. No deck was written."
         )
-    cards, errors, first = [], [], {}
+    root = cfg["name"]
+    subdecks = cfg.get("subdecks", {})
+    default_subdeck = cfg.get("default_subdeck") or ""
     stems = {p.stem for p in card_files}
-    for k in sorted(set(cfg.get("subdecks", {})) - stems):
-        errors.append(
-            f"{deck_file}: subdecks key {k!r} does not match any file in cards/"
-        )
+    errors = [
+        f"{deck_file}: subdecks key {k!r} does not match any file in cards/"
+        for k in sorted(set(subdecks) - stems)
+    ]
+    cards, first = [], {}
     for path in card_files:
-        sub = cfg.get("subdecks", {}).get(path.stem, cfg.get("default_subdeck") or "")
+        sub = subdecks.get(path.stem, default_subdeck)
         deck = f"{root}::{sub}" if sub else root
-        try:
-            content = json.loads(path.read_text())
-        except json.JSONDecodeError as e:
-            errors.append(f"{path}: not valid JSON: {e}")
-            continue
-        if not isinstance(content, list):
-            errors.append(f"{path}: the file must hold a JSON array of cards")
-            continue
-        for i, c in enumerate(content):
-            where = f"{path}[{i}]"
-            if isinstance(c, dict):
-                c = {"kind": "idea", "priority": 2, **c}
-            bad = problems(c, cfg, kind_label)
-            if not bad:
-                key = identity(c)
-                if key in first:
-                    bad = [
-                        f"same question (or key) as {first[key]}; "
-                        "reword one of them or delete one"
-                    ]
-                else:
-                    first[key] = where
-            errors += [f"{where}: {reason}" for reason in bad]
-            if not bad:
-                cards.append((c["priority"], path.stem, i, deck, c))
+        _validate_card_file(path, deck, cfg, kind_label, first, cards, errors)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         sys.exit(f"{len(errors)} problem(s) in the card files. No deck was written.")
+    return cards
 
-    if check_only:
-        print(f"{len(cards):5d}  cards OK in {folder}")
-        return
 
+def _build_decks(cards, cfg, kind_label):
+    basic, cloze = models(cfg)
+    root = cfg["name"]
     decks = {}
     # Each new card gets its own queue position (due), priority 1 first.
     # Without it every new card has position 0 and the order is lost.
-    for due, (*_, deck, c) in enumerate(sorted(cards, key=lambda x: x[:3]), start=1):
-        tags = [s for t in c.get("tags", []) if (s := slug(t))]
-        tags += [f"kind::{c['kind']}", f"priority::{c['priority']}"]
-        link, source_tag = source(c, cfg)
+    for due, (*_, deck, card) in enumerate(sorted(cards, key=lambda x: x[:3]), start=1):
+        tags = [s for t in card.get("tags", []) if (s := slug(t))]
+        tags += [f"kind::{card['kind']}", f"priority::{card['priority']}"]
+        link, source_tag = source(card, cfg)
         tags.append(source_tag)
-        kind = html.escape(kind_label[c["kind"]])
-        guid = genanki.guid_for(root, identity(c))
-        if c["type"] == "basic":
+        kind = html.escape(kind_label[card["kind"]])
+        guid = genanki.guid_for(root, identity(card))
+        if card["type"] == "basic":
             model = basic
             fields = [
-                c.get("context") or "",
-                c["front"],
-                c["back"],
-                c.get("extra") or "",
+                card.get("context") or "",
+                card["front"],
+                card["back"],
+                card.get("extra") or "",
                 link,
                 kind,
             ]
         else:
             model = cloze
             fields = [
-                c.get("context") or "",
-                c["text"],
-                c.get("extra") or "",
+                card.get("context") or "",
+                card["text"],
+                card.get("extra") or "",
                 link,
                 kind,
             ]
         note = genanki.Note(model=model, fields=fields, tags=tags, guid=guid, due=due)
         decks.setdefault(deck, genanki.Deck(deck_id(deck), deck)).add_note(note)
+    return decks
 
-    out = folder / ((cfg.get("output") or "").strip() or "deck.apkg")
+
+def _write_package(decks, out):
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{out.name}.", suffix=".tmp", dir=out.parent
     )
@@ -416,6 +422,23 @@ def main(folder, check_only=False):
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def main(folder, check_only=False):
+    folder = Path(folder)
+    deck_file = folder / "deck.json"
+    cfg = _load_deck_config(deck_file)
+    kind_label = {**KIND_LABEL, **cfg.get("kind_labels", {})}
+
+    # Check every card before writing anything so a broken deck never overwrites an existing .apkg.
+    cards = _collect_cards(folder, deck_file, cfg, kind_label)
+    if check_only:
+        print(f"{len(cards):5d}  cards OK in {folder}")
+        return
+
+    decks = _build_decks(cards, cfg, kind_label)
+    out = folder / ((cfg.get("output") or "").strip() or "deck.apkg")
+    _write_package(decks, out)
     for name, d in sorted(decks.items()):
         print(f"{len(d.notes):5d}  {name}")
     print(f"{sum(len(d.notes) for d in decks.values()):5d}  notes in {out}")
