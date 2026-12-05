@@ -216,6 +216,84 @@ class BuildTest(unittest.TestCase):
         self.assertTrue(out.exists())
         self.assertEqual(list(out.parent.glob(".*.tmp")), [])
 
+    def test_empty_cards_folder_fails(self):
+        result, out = self.build({})
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(out.exists())
+        self.assertIn("no card files (*.json) found", result.stderr)
+
+    def test_priority_order_subdecks_tags_and_guid_stability(self):
+        deck = {
+            **DECK,
+            "section_url": "https://example.org/essay",
+            "section_label": "Essay",
+            "section_tag": "from::essay",
+            "source_tag": "from::talk",
+            "subdecks": {"a": "Part 1"},
+            "default_subdeck": "Other",
+            "kind_labels": {"note": "a & b"},
+        }
+        cards_a = [
+            {**BASIC, "front": "P2 first", "back": "B1", "section": "sec-one", "tags": ["My Tag!"]},
+            {**BASIC, "front": "P1 later", "back": "B2", "priority": 1, "kind": "note",
+             "source_url": "https://example.org/essay"},
+        ]
+        cards_b = [
+            {**CLOZE, "text": "P1 from b {{c1::here}}.", "priority": 1,
+             "source_url": "https://other.example/talk", "source_title": "Talk"},
+        ]
+        result, out = self.build({"a": cards_a, "b": cards_b}, deck=deck)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2  Test::Part 1", result.stdout)
+        self.assertIn("1  Test::Other", result.stdout)
+
+        with zipfile.ZipFile(out) as z, tempfile.TemporaryDirectory() as tmp:
+            z.extract("collection.anki2", tmp)
+            with closing(sqlite3.connect(Path(tmp) / "collection.anki2")) as db:
+                rows = db.execute(
+                    "select c.due, n.guid, n.tags, n.flds from cards c "
+                    "join notes n on c.nid = n.id order by c.due"
+                ).fetchall()
+                deck_names = {
+                    d["name"]
+                    for d in json.loads(db.execute("select decks from col").fetchone()[0]).values()
+                }
+        self.assertIn("Test::Part 1", deck_names)
+        self.assertIn("Test::Other", deck_names)
+        self.assertEqual([r[0] for r in rows], [1, 2, 3])
+        # Priority 1 in a.json (due=1), priority 1 in b.json (due=2), priority 2 in a.json (due=3)
+        self.assertIn("P1 later", rows[0][3])
+        self.assertIn("a &amp; b", rows[0][3])
+        self.assertIn("from::essay", rows[0][2])
+        self.assertIn("kind::note", rows[0][2])
+        self.assertIn("priority::1", rows[0][2])
+
+        self.assertIn("P1 from b", rows[1][3])
+        self.assertIn("from::talk", rows[1][2])
+
+        self.assertIn("P2 first", rows[2][3])
+        self.assertIn("my-tag", rows[2][2])
+        self.assertIn("kind::idea", rows[2][2])
+        self.assertIn("priority::2", rows[2][2])
+        self.assertIn("from::essay", rows[2][2])
+        self.assertIn("Essay: Sec one", rows[2][3])
+
+        # Rebuilding with a renamed front + key keeps the original note guid.
+        guid_before = rows[2][1]
+        cards_a_renamed = [
+            {**cards_a[0], "front": "P2 renamed", "key": "P2 first"},
+            cards_a[1],
+        ]
+        result2, out2 = self.build({"a": cards_a_renamed, "b": cards_b}, deck=deck)
+        self.assertEqual(result2.returncode, 0, result2.stderr)
+        with zipfile.ZipFile(out2) as z, tempfile.TemporaryDirectory() as tmp:
+            z.extract("collection.anki2", tmp)
+            with closing(sqlite3.connect(Path(tmp) / "collection.anki2")) as db:
+                guid_after = db.execute(
+                    "select n.guid from cards c join notes n on c.nid = n.id where c.due = 3"
+                ).fetchone()[0]
+        self.assertEqual(guid_before, guid_after)
+
 
 if __name__ == "__main__":
     unittest.main()
