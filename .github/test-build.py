@@ -12,8 +12,12 @@ from pathlib import Path
 
 BUILD = Path(__file__).resolve().parent.parent / "build.py"
 
-DECK = {"name": "Test", "output": "test.apkg",
-        "basic_model_id": 1700000001, "cloze_model_id": 1700000002}
+DECK = {
+    "name": "Test",
+    "output": "test.apkg",
+    "basic_model_id": 1700000001,
+    "cloze_model_id": 1700000002,
+}
 BASIC = {"type": "basic", "front": "What is one?", "back": "One."}
 CLOZE = {"type": "cloze", "text": "One plus one is {{c1::two}}."}
 
@@ -32,15 +36,22 @@ class BuildTest(unittest.TestCase):
 
     def run_build(self, folder):
         """Run build.py on a deck folder and return the result."""
-        return subprocess.run([sys.executable, str(BUILD), str(folder)],
-                              capture_output=True, text=True)
+        return subprocess.run(
+            [sys.executable, str(BUILD), str(folder)], capture_output=True, text=True
+        )
 
     def test_good_cards_build(self):
         # Unused fields written as "" (as in the example deck) or null are fine;
         # higher positive priorities and non-c1 cloze indexes also work.
         empty = {"front": "", "back": "", "key": "", "section": "", "source_url": ""}
-        nullable = {**BASIC, "front": "What is two?", "context": None, "extra": None,
-                    "priority": 5, "tags": ["---", "ok"]}
+        nullable = {
+            **BASIC,
+            "front": "What is two?",
+            "context": None,
+            "extra": None,
+            "priority": 5,
+            "tags": ["---", "ok"],
+        }
         c2 = {"type": "cloze", "text": "Two plus two is {{c2::four}}."}
         result, out = self.build({"a": [BASIC, {**CLOZE, **empty}, nullable, c2]})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -54,8 +65,11 @@ class BuildTest(unittest.TestCase):
         (folder / "deck.json").write_text(json.dumps({"name": "CheckOnly"}))
         (folder / "cards").mkdir()
         (folder / "cards" / "a.json").write_text(json.dumps([BASIC]))
-        result = subprocess.run([sys.executable, str(BUILD), "--check", str(folder)],
-                                capture_output=True, text=True)
+        result = subprocess.run(
+            [sys.executable, str(BUILD), "--check", str(folder)],
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1  cards OK", result.stdout)
         self.assertFalse((folder / "deck.apkg").exists())
@@ -85,15 +99,19 @@ class BuildTest(unittest.TestCase):
             self.assertIn(f"a.json[{index}]: ", result.stderr)
         self.assertNotIn("a.json[0]: ", result.stderr)
         self.assertIn(f"{len(bad)} problem(s)", result.stderr)
-        self.assertIn(f"a.json[{len(bad)}]: unknown field(s) ['colour', 'sorce_url']",
-                      result.stderr)
+        self.assertIn(
+            f"a.json[{len(bad)}]: unknown field(s) ['colour', 'sorce_url']",
+            result.stderr,
+        )
 
     def test_duplicate_question_names_both_cards(self):
         twin = {**BASIC, "front": " what is ONE? ", "back": "Another answer."}
         result, out = self.build({"a": [BASIC], "b": [twin]})
         self.assertEqual(result.returncode, 1)
         self.assertFalse(out.exists())
-        self.assertRegex(result.stderr, r"b\.json\[0\]: same question .* as .*a\.json\[0\]")
+        self.assertRegex(
+            result.stderr, r"b\.json\[0\]: same question .* as .*a\.json\[0\]"
+        )
 
     def test_broken_card_files_are_reported(self):
         result, out = self.build({"a": [BASIC], "b": {"type": "basic"}})
@@ -106,16 +124,27 @@ class BuildTest(unittest.TestCase):
         self.assertIn("c.json: not valid JSON", result.stderr)
 
     def test_each_deck_json_problem_is_reported(self):
-        bad = {"name": " ", "output": "sub/test.apkg", "basic_model_id": "1",
-               "cloze_model_id": 0, "section_url": 123, "subdecks": {"a": 1},
-               "subdeck": "typo"}
+        bad = {
+            "name": " ",
+            "output": "sub/test.apkg",
+            "basic_model_id": "1",
+            "cloze_model_id": 0,
+            "section_url": 123,
+            "subdecks": {"a": 1},
+            "subdeck": "typo",
+        }
         result, out = self.build({"a": [BASIC]}, deck=bad)
         self.assertEqual(result.returncode, 1)
         self.assertFalse((out.parent / "sub").exists())
-        for reason in ["unknown key(s) ['subdeck']", "needs a non-empty 'name'",
-                       "basic_model_id is '1'", "cloze_model_id is 0",
-                       "section_url must be text",
-                       "output is 'sub/test.apkg'", "subdecks must map"]:
+        for reason in [
+            "unknown key(s) ['subdeck']",
+            "needs a non-empty 'name'",
+            "basic_model_id is '1'",
+            "cloze_model_id is 0",
+            "section_url must be text",
+            "output is 'sub/test.apkg'",
+            "subdecks must map",
+        ]:
             self.assertIn(f"deck.json: {reason}", result.stderr)
         self.assertIn("7 problem(s) in deck.json", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -124,7 +153,12 @@ class BuildTest(unittest.TestCase):
         # Omitted model IDs and empty optional text fields are allowed.
         result, out = self.build(
             {"a": [BASIC]},
-            deck={"name": "T", "output": "t.apkg", "section_url": "", "default_subdeck": ""},
+            deck={
+                "name": "T",
+                "output": "t.apkg",
+                "section_url": "",
+                "default_subdeck": "",
+            },
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(out.exists())
@@ -142,8 +176,9 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("deck.json: not valid JSON", result.stderr)
         (out.parent / "deck.json").write_text("[]")
-        self.assertIn("deck.json: must hold a JSON object",
-                      self.run_build(out.parent).stderr)
+        self.assertIn(
+            "deck.json: must hold a JSON object", self.run_build(out.parent).stderr
+        )
         (out.parent / "deck.json").unlink()
         result = self.run_build(out.parent)
         self.assertEqual(result.returncode, 1)
@@ -152,22 +187,32 @@ class BuildTest(unittest.TestCase):
 
     def test_kind_labels(self):
         story = {**BASIC, "kind": "story"}
-        result, _ = self.build({"a": [story]}, deck={**DECK, "kind_labels": {"story": "his story"}})
+        result, _ = self.build(
+            {"a": [story]}, deck={**DECK, "kind_labels": {"story": "his story"}}
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         # Custom kinds declared in kind_labels are allowed on cards.
         theorem = {**BASIC, "kind": "theorem"}
-        result, _ = self.build({"a": [theorem]}, deck={**DECK, "kind_labels": {"theorem": "theorem"}})
+        result, _ = self.build(
+            {"a": [theorem]}, deck={**DECK, "kind_labels": {"theorem": "theorem"}}
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         for labels in [{"": "empty"}, {"story": 1}, ["story"]]:
-            result, out = self.build({"a": [story]}, deck={**DECK, "kind_labels": labels})
+            result, out = self.build(
+                {"a": [story]}, deck={**DECK, "kind_labels": labels}
+            )
             self.assertEqual(result.returncode, 1)
             self.assertFalse(out.exists())
-            self.assertIn("deck.json: kind_labels must map non-empty kind names", result.stderr)
+            self.assertIn(
+                "deck.json: kind_labels must map non-empty kind names", result.stderr
+            )
 
     def test_links_are_escaped(self):
         deck = {**DECK, "section_url": "https://example.org/a?b=1&c=2"}
-        cards = [{**BASIC, "section": 'x"y'},
-                 {**BASIC, "front": "Q2", "source_url": "https://example.org/?a=1&b=2"}]
+        cards = [
+            {**BASIC, "section": 'x"y'},
+            {**BASIC, "front": "Q2", "source_url": "https://example.org/?a=1&b=2"},
+        ]
         result, out = self.build({"a": cards}, deck=deck)
         self.assertEqual(result.returncode, 0, result.stderr)
         with zipfile.ZipFile(out) as z, tempfile.TemporaryDirectory() as tmp:
@@ -197,9 +242,12 @@ class BuildTest(unittest.TestCase):
             (folder / "cards" / "a.json").write_text(json.dumps([BASIC]))
             result = subprocess.run(
                 [sys.executable, str(BUILD), "--check", str(folder)],
-                capture_output=True, text=True,
+                capture_output=True,
+                text=True,
             )
-            self.assertEqual(result.returncode, 1, f"expected --check failure for {needle}")
+            self.assertEqual(
+                result.returncode, 1, f"expected --check failure for {needle}"
+            )
             self.assertIn(needle, result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
@@ -208,7 +256,9 @@ class BuildTest(unittest.TestCase):
         result, out = self.build({"a": [BASIC]}, deck=deck)
         self.assertEqual(result.returncode, 1)
         self.assertFalse(out.exists())
-        self.assertIn("subdecks key 'typo-file' does not match any file in cards/", result.stderr)
+        self.assertIn(
+            "subdecks key 'typo-file' does not match any file in cards/", result.stderr
+        )
 
     def test_atomic_write_leaves_no_temp_files(self):
         result, out = self.build({"a": [BASIC]})
@@ -234,13 +284,30 @@ class BuildTest(unittest.TestCase):
             "kind_labels": {"note": "a & b"},
         }
         cards_a = [
-            {**BASIC, "front": "P2 first", "back": "B1", "section": "sec-one", "tags": ["My Tag!"]},
-            {**BASIC, "front": "P1 later", "back": "B2", "priority": 1, "kind": "note",
-             "source_url": "https://example.org/essay"},
+            {
+                **BASIC,
+                "front": "P2 first",
+                "back": "B1",
+                "section": "sec-one",
+                "tags": ["My Tag!"],
+            },
+            {
+                **BASIC,
+                "front": "P1 later",
+                "back": "B2",
+                "priority": 1,
+                "kind": "note",
+                "source_url": "https://example.org/essay",
+            },
         ]
         cards_b = [
-            {**CLOZE, "text": "P1 from b {{c1::here}}.", "priority": 1,
-             "source_url": "https://other.example/talk", "source_title": "Talk"},
+            {
+                **CLOZE,
+                "text": "P1 from b {{c1::here}}.",
+                "priority": 1,
+                "source_url": "https://other.example/talk",
+                "source_title": "Talk",
+            },
         ]
         result, out = self.build({"a": cards_a, "b": cards_b}, deck=deck)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -256,7 +323,9 @@ class BuildTest(unittest.TestCase):
                 ).fetchall()
                 deck_names = {
                     d["name"]
-                    for d in json.loads(db.execute("select decks from col").fetchone()[0]).values()
+                    for d in json.loads(
+                        db.execute("select decks from col").fetchone()[0]
+                    ).values()
                 }
         self.assertIn("Test::Part 1", deck_names)
         self.assertIn("Test::Other", deck_names)
